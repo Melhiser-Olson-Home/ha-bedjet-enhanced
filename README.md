@@ -20,6 +20,8 @@ This project provides various entities to allow control of a [BedJet V2 or BedJe
 
 [![Add Repository to HACS](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=Melhiser-Olson-Home&repository=ha-bedjet-enhanced&category=integration)
 
+> ℹ️ Requires Home Assistant 2026.11 or later.
+
 This is a fork, so it isn't in the default HACS store. Add it as a custom repository instead:
 
 1. Use the **My Home Assistant** badge above, or from within Home Assistant: HACS → the three-dot menu (top right) → **Custom repositories**
