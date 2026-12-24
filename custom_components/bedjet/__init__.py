@@ -18,7 +18,7 @@ from homeassistant.exceptions import ConfigEntryNotReady
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
 from .const import DEVICE_TIMEOUT, UPDATE_SECONDS
-from .pybedjet import BedJet
+from .pybedjet import BedJet, PowerLayer, determine_device
 
 PLATFORMS: list[Platform] = [
     Platform.BINARY_SENSOR,
@@ -38,7 +38,7 @@ class BedJetData:
     """Data for the BedJet integration."""
 
     title: str
-    device: BedJet
+    device: BedJet | PowerLayer
     coordinator: DataUpdateCoordinator[None]
 
 
@@ -48,13 +48,22 @@ type BedJetConfigEntry = ConfigEntry[BedJetData]
 async def async_setup_entry(hass: HomeAssistant, entry: BedJetConfigEntry) -> bool:
     """Set up BedJet from a config entry."""
     address: str = entry.data[CONF_ADDRESS]
-    ble_device = bluetooth.async_ble_device_from_address(hass, address.upper(), True)
-    if not ble_device:
+    service_info = bluetooth.async_last_service_info(hass, address.upper(), True)
+    if not service_info or not (ble_device := service_info.device):
         raise ConfigEntryNotReady(
             f"Could not find BedJet device with address {address}"
         )
 
-    bedjet = BedJet(ble_device)
+    try:
+        bedjet = await determine_device(ble_device)
+    except BLEAK_EXCEPTIONS as ex:
+        raise ConfigEntryNotReady(
+            f"Could not connect to BedJet device with address {address}"
+        ) from ex
+    if bedjet is None:
+        raise ConfigEntryNotReady(
+            f"Could not determine BedJet type for device with address {address}"
+        )
 
     @callback
     def _async_update_ble(
@@ -80,6 +89,16 @@ async def async_setup_entry(hass: HomeAssistant, entry: BedJetConfigEntry) -> bo
         try:
             await bedjet.update()
         except BLEAK_EXCEPTIONS as ex:
+            # Drop the connection so the next update reconnects instead of reusing
+            # a link that still reports connected but no longer responds
+            try:
+                await bedjet.disconnect()
+            except BLEAK_EXCEPTIONS:
+                _LOGGER.debug(
+                    "%s: Failed to disconnect after update error",
+                    bedjet.name_and_address,
+                    exc_info=True,
+                )
             if bedjet.is_data_stale:
                 raise UpdateFailed(str(ex)) from ex
             _LOGGER.debug(
@@ -132,5 +151,15 @@ async def async_setup_entry(hass: HomeAssistant, entry: BedJetConfigEntry) -> bo
 
 async def async_unload_entry(hass: HomeAssistant, entry: BedJetConfigEntry) -> bool:
     """Unload a config entry."""
-    await entry.runtime_data.device.disconnect()
-    return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+    if unload_ok := await hass.config_entries.async_unload_platforms(entry, PLATFORMS):
+        device = entry.runtime_data.device
+        try:
+            await device.disconnect()
+        except BLEAK_EXCEPTIONS:
+            _LOGGER.debug(
+                "%s: Failed to disconnect during unload",
+                device.name_and_address,
+                exc_info=True,
+            )
+        bluetooth.async_rediscover_address(hass, entry.data[CONF_ADDRESS])
+    return unload_ok
